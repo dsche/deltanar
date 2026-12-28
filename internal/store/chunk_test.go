@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"os"
 	"path/filepath"
@@ -198,4 +199,57 @@ func TestChunkFile_SingleByteFile(t *testing.T) {
 	}
 
 	reassemble(t, cf, data)
+}
+
+func dirDigest(t *testing.T, setup func(dir string) error) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	if err := setup(dir); err != nil {
+		t.Fatal(err)
+	}
+	files, err := ReadStorePath(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files[0].Digest
+}
+
+func TestReadStorePath_DirectoryDigestCoversSymlinkTarget(t *testing.T) {
+	link := func(target string) []byte {
+		return dirDigest(t, func(dir string) error {
+			return os.Symlink(target, filepath.Join(dir, "link"))
+		})
+	}
+
+	if !bytes.Equal(link("a"), link("a")) {
+		t.Error("identical directories have different digests")
+	}
+	if bytes.Equal(link("a"), link("b")) {
+		t.Error("directories with different symlink targets have the same digest")
+	}
+}
+
+func TestReadStorePath_DirectoryDigestCoversExecutable(t *testing.T) {
+	file := func(mode os.FileMode) []byte {
+		return dirDigest(t, func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "file"), []byte("x"), mode)
+		})
+	}
+
+	if bytes.Equal(file(0o644), file(0o755)) {
+		t.Error("directories with different executable bits have the same digest")
+	}
+}
+
+func TestReadStorePath_DirectoryDigestCoversType(t *testing.T) {
+	file := dirDigest(t, func(dir string) error {
+		return os.WriteFile(filepath.Join(dir, "x"), nil, 0o755)
+	})
+	subdir := dirDigest(t, func(dir string) error {
+		return os.Mkdir(filepath.Join(dir, "x"), 0o755)
+	})
+
+	if bytes.Equal(file, subdir) {
+		t.Error("an empty file and an empty directory have the same digest")
+	}
 }

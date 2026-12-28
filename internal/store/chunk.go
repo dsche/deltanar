@@ -203,7 +203,13 @@ func ReadStorePath(ctx context.Context, storePath string) ([]*StoreFile, error) 
 				h := blake3.New()
 
 				for _, dirStoreFile := range dirStoreFiles {
-					if _, err := h.Write([]byte(dirStoreFile.Path)); err != nil {
+					// Paths and link targets can't contain NUL, so use it as a separator
+					if _, err := fmt.Fprintf(h, "%s\x00%d\x00%t\x00%s\x00",
+						dirStoreFile.Path,
+						dirStoreFile.Type,
+						dirStoreFile.Executable,
+						dirStoreFile.LinkTarget,
+					); err != nil {
 						return nil, err
 					}
 
