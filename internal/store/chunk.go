@@ -7,11 +7,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/PlakarKorp/go-cdc-chunkers"
 	_ "github.com/PlakarKorp/go-cdc-chunkers/chunkers/fastcdc"
 	"github.com/zeebo/blake3"
+	"golang.org/x/sync/errgroup"
 )
 
 const DigestLen = 32
@@ -155,7 +158,56 @@ func ChunkFile(path string) (*ChunkedFile, error) {
 	}, nil
 }
 
+// Limits the number of files being chunked at once, across all store paths
+var chunkFileSem = make(chan struct{}, runtime.NumCPU())
+
+// Chunk all regular files in a store path in parallel, returning them by absolute path
+func chunkFiles(storePath string) (map[string]*ChunkedFile, error) {
+	var mux sync.Mutex
+	chunkedFiles := make(map[string]*ChunkedFile)
+
+	eg := errgroup.Group{}
+	walkErr := filepath.WalkDir(storePath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+
+		chunkFileSem <- struct{}{}
+		eg.Go(func() error {
+			defer func() { <-chunkFileSem }()
+
+			chunked, err := ChunkFile(path)
+			if err != nil {
+				return fmt.Errorf("error reading chunks: %w", err)
+			}
+
+			mux.Lock()
+			defer mux.Unlock()
+			chunkedFiles[path] = chunked
+
+			return nil
+		})
+
+		return nil
+	})
+
+	// Always wait, even if walking failed
+	if err := eg.Wait(); err != nil {
+		return nil, err
+	}
+
+	return chunkedFiles, walkErr
+}
+
 func ReadStorePath(ctx context.Context, storePath string) ([]*StoreFile, error) {
+	chunkedFiles, err := chunkFiles(storePath)
+	if err != nil {
+		return nil, err
+	}
+
 	var readPath func(string) ([]*StoreFile, error)
 	readPath = func(path string) ([]*StoreFile, error) {
 		files := []*StoreFile{}
@@ -229,9 +281,9 @@ func ReadStorePath(ctx context.Context, storePath string) ([]*StoreFile, error) 
 		default:
 			if mode.Type().IsRegular() {
 				fileType = TypeRegular
-				chunked, err := ChunkFile(path)
-				if err != nil {
-					return nil, fmt.Errorf("error reading chunks: %w", err)
+				chunked, ok := chunkedFiles[path]
+				if !ok {
+					return nil, fmt.Errorf("file %s appeared while reading store path", path)
 				}
 
 				chunks = chunked.Chunks
