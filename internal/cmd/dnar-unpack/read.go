@@ -11,9 +11,13 @@ import (
 	"github.com/adisbladis/deltanar/internal/dnar"
 )
 
+// NAR messages & the path trailer grow with the number of files, and exceed
+// protodelim's default size limit of 4 MiB for large store paths.
+var unmarshalOptions = protodelim.UnmarshalOptions{MaxSize: -1}
+
 func readNARs(reader *bufio.Reader) ([]*dnar.NAR, error) {
 	narHeader := &dnar.StreamHeader{}
-	if err := protodelim.UnmarshalFrom(reader, narHeader); err != nil {
+	if err := unmarshalOptions.UnmarshalFrom(reader, narHeader); err != nil {
 		return nil, err
 	}
 
@@ -23,7 +27,7 @@ func readNARs(reader *bufio.Reader) ([]*dnar.NAR, error) {
 		i := 0
 		for i < int(narHeader.Length) {
 			nar := &dnar.NAR{}
-			if err := protodelim.UnmarshalFrom(reader, nar); err != nil {
+			if err := unmarshalOptions.UnmarshalFrom(reader, nar); err != nil {
 				return nil, err
 			}
 
@@ -38,7 +42,7 @@ func readNARs(reader *bufio.Reader) ([]*dnar.NAR, error) {
 func readChunks(reader *bufio.Reader, chunkStore *chunk_store.TempChunkStore) error {
 	chunkHeader := &dnar.StreamHeader{}
 
-	if err := protodelim.UnmarshalFrom(reader, chunkHeader); err != nil {
+	if err := unmarshalOptions.UnmarshalFrom(reader, chunkHeader); err != nil {
 		return err
 	}
 
@@ -49,7 +53,7 @@ func readChunks(reader *bufio.Reader, chunkStore *chunk_store.TempChunkStore) er
 
 		for i < length {
 			chunk := &dnar.CAChunk{}
-			if err := protodelim.UnmarshalFrom(reader, chunk); err != nil {
+			if err := unmarshalOptions.UnmarshalFrom(reader, chunk); err != nil {
 				return err
 			}
 
@@ -71,7 +75,7 @@ func readChunks(reader *bufio.Reader, chunkStore *chunk_store.TempChunkStore) er
 
 func readInputStoreFiles(reader *bufio.Reader) ([]string, error) {
 	pathTrailer := &dnar.PathTrailer{}
-	if err := protodelim.UnmarshalFrom(reader, pathTrailer); err != nil {
+	if err := unmarshalOptions.UnmarshalFrom(reader, pathTrailer); err != nil {
 		return nil, err
 	}
 
