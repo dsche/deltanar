@@ -28,7 +28,10 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 	}
 
 	// Local content index
-	li := newLocalIndex(queries, localStorePaths)
+	li, err := newLocalIndex(ctx, queries, localStorePaths)
+	if err != nil {
+		return err
+	}
 
 	// Store paths to send over the wire in header
 	var inputStorePathIDs []int64
@@ -194,10 +197,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 				}
 
 				// Check if target host already has file by hash
-				existingFile, err := li.fileByHash(ctx, storeFile.Type, storeFile.Hash)
-				if err != nil {
-					return err
-				}
+				existingFile := li.fileByHash(storeFile.Type, storeFile.Hash)
 				if existingFile != nil { // WriteOp on the whole file byte range
 					chunkDescriptor := &dnar.NarFile_ChunkDescriptor{
 						ChunkType: &dnar.NarFile_ChunkDescriptor_Fd{
@@ -237,7 +237,8 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 						var refFileID int64
 						bestVotes := -1
 						for fileID, votes := range refFileVotes {
-							if votes > bestVotes {
+							// Break ties by ID to keep the output reproducible
+							if votes > bestVotes || (votes == bestVotes && fileID < refFileID) {
 								bestVotes, refFileID = votes, fileID
 							}
 						}
@@ -246,7 +247,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 						if sizeCap < refSizeFloor {
 							sizeCap = refSizeFloor
 						}
-						if f, err := li.storeFileByID(ctx, refFileID); err == nil && f.Size > 0 && f.Size <= sizeCap {
+						if f, err := li.fileByID(refFileID); err == nil && f.Size > 0 && f.Size <= sizeCap {
 							if idx, err := getRefIndex(f); err == nil {
 								refStoreFile, refFileIndex = f, idx
 							}
@@ -296,7 +297,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 
 						switch {
 						case m.matched: // WriteOp on the chunk range
-							localStoreFile, err := li.storeFileByID(ctx, m.localFileID)
+							localStoreFile, err := li.fileByID(m.localFileID)
 							if err != nil {
 								return err
 							}
@@ -340,10 +341,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 				var from int64 = -1
 
 				// Check for exact dir hash match
-				existingDir, err := li.fileByHash(ctx, storeFile.Type, storeFile.Hash)
-				if err != nil {
-					return err
-				}
+				existingDir := li.fileByHash(storeFile.Type, storeFile.Hash)
 				if existingDir != nil {
 					// With a trailing slash, so that matching /lib doesn't skip /lib64
 					recursiveDir = strings.TrimSuffix(storeFile.Path, "/") + "/"
@@ -379,7 +377,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 
 	// Write the chunk stream (verbatim CA chunks + delta payloads)
 	// Note: Wrapped in a func so the fds map can be cleaned up with defer as early as possible
-	err := func() error {
+	err = func() error {
 		fds := make(map[int64]*os.File)
 
 		for _, payload := range chunkDeps {

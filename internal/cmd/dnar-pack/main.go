@@ -104,7 +104,13 @@ func main() {
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	queries := database.New(tx)
+	queries, err := database.Prepare(ctx, tx)
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		_ = queries.Close()
+	}()
 
 	var writer io.Writer
 	if outputFile == "-" {

@@ -7,6 +7,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"fmt"
 )
 
 type DBTX interface {
@@ -20,12 +21,148 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db}
 }
 
+func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
+	q := Queries{db: db}
+	var err error
+	if q.createStoreFileStmt, err = db.PrepareContext(ctx, createStoreFile); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateStoreFile: %w", err)
+	}
+	if q.createStorePathStmt, err = db.PrepareContext(ctx, createStorePath); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateStorePath: %w", err)
+	}
+	if q.getFileChunksStmt, err = db.PrepareContext(ctx, getFileChunks); err != nil {
+		return nil, fmt.Errorf("error preparing query GetFileChunks: %w", err)
+	}
+	if q.getStoreFileByIDStmt, err = db.PrepareContext(ctx, getStoreFileByID); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStoreFileByID: %w", err)
+	}
+	if q.getStoreFilesStmt, err = db.PrepareContext(ctx, getStoreFiles); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStoreFiles: %w", err)
+	}
+	if q.getStorePathStmt, err = db.PrepareContext(ctx, getStorePath); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStorePath: %w", err)
+	}
+	if q.getStorePathByIDStmt, err = db.PrepareContext(ctx, getStorePathByID); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStorePathByID: %w", err)
+	}
+	if q.getStorePathChunksStmt, err = db.PrepareContext(ctx, getStorePathChunks); err != nil {
+		return nil, fmt.Errorf("error preparing query GetStorePathChunks: %w", err)
+	}
+	if q.insertChunkStmt, err = db.PrepareContext(ctx, insertChunk); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertChunk: %w", err)
+	}
+	return &q, nil
+}
+
+func (q *Queries) Close() error {
+	var err error
+	if q.createStoreFileStmt != nil {
+		if cerr := q.createStoreFileStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createStoreFileStmt: %w", cerr)
+		}
+	}
+	if q.createStorePathStmt != nil {
+		if cerr := q.createStorePathStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createStorePathStmt: %w", cerr)
+		}
+	}
+	if q.getFileChunksStmt != nil {
+		if cerr := q.getFileChunksStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getFileChunksStmt: %w", cerr)
+		}
+	}
+	if q.getStoreFileByIDStmt != nil {
+		if cerr := q.getStoreFileByIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStoreFileByIDStmt: %w", cerr)
+		}
+	}
+	if q.getStoreFilesStmt != nil {
+		if cerr := q.getStoreFilesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStoreFilesStmt: %w", cerr)
+		}
+	}
+	if q.getStorePathStmt != nil {
+		if cerr := q.getStorePathStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStorePathStmt: %w", cerr)
+		}
+	}
+	if q.getStorePathByIDStmt != nil {
+		if cerr := q.getStorePathByIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStorePathByIDStmt: %w", cerr)
+		}
+	}
+	if q.getStorePathChunksStmt != nil {
+		if cerr := q.getStorePathChunksStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getStorePathChunksStmt: %w", cerr)
+		}
+	}
+	if q.insertChunkStmt != nil {
+		if cerr := q.insertChunkStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertChunkStmt: %w", cerr)
+		}
+	}
+	return err
+}
+
+func (q *Queries) exec(ctx context.Context, stmt *sql.Stmt, query string, args ...interface{}) (sql.Result, error) {
+	switch {
+	case stmt != nil && q.tx != nil:
+		return q.tx.StmtContext(ctx, stmt).ExecContext(ctx, args...)
+	case stmt != nil:
+		return stmt.ExecContext(ctx, args...)
+	default:
+		return q.db.ExecContext(ctx, query, args...)
+	}
+}
+
+func (q *Queries) query(ctx context.Context, stmt *sql.Stmt, query string, args ...interface{}) (*sql.Rows, error) {
+	switch {
+	case stmt != nil && q.tx != nil:
+		return q.tx.StmtContext(ctx, stmt).QueryContext(ctx, args...)
+	case stmt != nil:
+		return stmt.QueryContext(ctx, args...)
+	default:
+		return q.db.QueryContext(ctx, query, args...)
+	}
+}
+
+func (q *Queries) queryRow(ctx context.Context, stmt *sql.Stmt, query string, args ...interface{}) *sql.Row {
+	switch {
+	case stmt != nil && q.tx != nil:
+		return q.tx.StmtContext(ctx, stmt).QueryRowContext(ctx, args...)
+	case stmt != nil:
+		return stmt.QueryRowContext(ctx, args...)
+	default:
+		return q.db.QueryRowContext(ctx, query, args...)
+	}
+}
+
 type Queries struct {
-	db DBTX
+	db                     DBTX
+	tx                     *sql.Tx
+	createStoreFileStmt    *sql.Stmt
+	createStorePathStmt    *sql.Stmt
+	getFileChunksStmt      *sql.Stmt
+	getStoreFileByIDStmt   *sql.Stmt
+	getStoreFilesStmt      *sql.Stmt
+	getStorePathStmt       *sql.Stmt
+	getStorePathByIDStmt   *sql.Stmt
+	getStorePathChunksStmt *sql.Stmt
+	insertChunkStmt        *sql.Stmt
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	return &Queries{
-		db: tx,
+		db:                     tx,
+		tx:                     tx,
+		createStoreFileStmt:    q.createStoreFileStmt,
+		createStorePathStmt:    q.createStorePathStmt,
+		getFileChunksStmt:      q.getFileChunksStmt,
+		getStoreFileByIDStmt:   q.getStoreFileByIDStmt,
+		getStoreFilesStmt:      q.getStoreFilesStmt,
+		getStorePathStmt:       q.getStorePathStmt,
+		getStorePathByIDStmt:   q.getStorePathByIDStmt,
+		getStorePathChunksStmt: q.getStorePathChunksStmt,
+		insertChunkStmt:        q.insertChunkStmt,
 	}
 }

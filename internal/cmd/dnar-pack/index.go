@@ -28,7 +28,16 @@ func indexRequisites(ctx context.Context, db *sql.DB, requisites []string) error
 	if err != nil {
 		return err
 	}
-	queries := database.New(tx)
+	defer func() {
+		_ = tx.Rollback() // No-op once committed
+	}()
+	queries, err := database.Prepare(ctx, tx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = queries.Close()
+	}()
 
 	var newRequisities []string
 	for _, path := range requisites {

@@ -2,19 +2,36 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"errors"
+	"fmt"
 
 	"github.com/adisbladis/deltanar/internal/database"
+	"github.com/adisbladis/deltanar/internal/store"
 )
 
-// localIndex exists to check whether some content already exists on the deployment target
-type localIndex struct {
-	queries    *database.Queries
-	localPaths []string
+type digest [store.DigestLen]byte
 
-	// Resolved store files cache
-	fileCache map[int64]*database.Storefile
+// The type is part of the key because an empty directory and an empty file have the same hash.
+type localFileKey struct {
+	fileType int64
+	hash     digest
+}
+
+type localChunk struct {
+	fileID int64
+	size   int64
+	offset int64
+}
+
+// localIndex exists to check whether some content already exists on the deployment target.
+//
+// Everything on the target is loaded into memory up front: it's looked up for
+// every single file being packed, which is far too slow to do in SQL.
+type localIndex struct {
+	queries *database.Queries
+
+	filesByID   map[int64]*database.Storefile
+	filesByHash map[localFileKey]*database.Storefile
+	chunks      map[digest]localChunk
 }
 
 type matchedChunk struct {
@@ -28,63 +45,82 @@ type matchedChunk struct {
 	localOffset int64
 }
 
-func newLocalIndex(queries *database.Queries, localPaths []string) *localIndex {
-	return &localIndex{
-		queries:    queries,
-		localPaths: localPaths,
-		fileCache:  make(map[int64]*database.Storefile),
+func newLocalIndex(ctx context.Context, queries *database.Queries, localPaths []string) (*localIndex, error) {
+	li := &localIndex{
+		queries:     queries,
+		filesByID:   make(map[int64]*database.Storefile),
+		filesByHash: make(map[localFileKey]*database.Storefile),
+		chunks:      make(map[digest]localChunk),
 	}
+
+	// The first occurrence of any given content wins
+	for _, path := range localPaths {
+		files, err := queries.GetStoreFiles(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		for i := range files {
+			file := &files[i]
+			li.filesByID[file.ID] = file
+
+			if file.Type == store.TypeSymlink { // Not hashed
+				continue
+			}
+			key := localFileKey{fileType: file.Type, hash: digest(file.Hash)}
+			if _, ok := li.filesByHash[key]; !ok {
+				li.filesByHash[key] = file
+			}
+		}
+
+		chunks, err := queries.GetStorePathChunks(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		for _, chunk := range chunks {
+			key := digest(chunk.Hash)
+			if _, ok := li.chunks[key]; !ok {
+				li.chunks[key] = localChunk{fileID: chunk.FileID, size: chunk.Size, offset: chunk.Offset}
+			}
+		}
+	}
+
+	return li, nil
 }
 
+// fileChunks returns each chunk of a file in order, along with a chunk with the
+// same content on the target, if there is one.
 func (li *localIndex) fileChunks(ctx context.Context, fileID int64) ([]matchedChunk, error) {
-	rows, err := li.queries.GetStoreChunksWithLocalMatch(ctx, database.GetStoreChunksWithLocalMatchParams{
-		FileID:     fileID,
-		LocalPaths: li.localPaths,
-	})
+	chunks, err := li.queries.GetFileChunks(ctx, fileID)
 	if err != nil {
 		return nil, err
 	}
 
-	out := make([]matchedChunk, len(rows))
-	for i, row := range rows {
+	out := make([]matchedChunk, len(chunks))
+	for i, chunk := range chunks {
+		local, matched := li.chunks[digest(chunk.Hash)]
 		out[i] = matchedChunk{
-			size:        row.Size,
-			offset:      row.Offset,
-			hash:        row.Hash,
-			matched:     row.LocalFileID != 0,
-			localFileID: row.LocalFileID,
-			localSize:   row.LocalSize,
-			localOffset: row.LocalOffset,
+			size:        chunk.Size,
+			offset:      chunk.Offset,
+			hash:        chunk.Hash,
+			matched:     matched,
+			localFileID: local.fileID,
+			localSize:   local.size,
+			localOffset: local.offset,
 		}
 	}
 	return out, nil
 }
 
-// The type has to match too: an empty directory and an empty file have the same hash.
-func (li *localIndex) fileByHash(ctx context.Context, fileType int64, hash []byte) (*database.Storefile, error) {
-	f, err := li.queries.GetLocalFileByHash(ctx, database.GetLocalFileByHashParams{
-		Hash:       hash,
-		Type:       fileType,
-		LocalPaths: li.localPaths,
-	})
-	switch {
-	case err == nil:
-		return &f, nil
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, nil
-	default:
-		return nil, err
-	}
+// fileByHash returns a file or directory on the target with the same type and
+// content, or nil if there is none.
+func (li *localIndex) fileByHash(fileType int64, hash []byte) *database.Storefile {
+	return li.filesByHash[localFileKey{fileType: fileType, hash: digest(hash)}]
 }
 
-func (li *localIndex) storeFileByID(ctx context.Context, id int64) (*database.Storefile, error) {
-	if f, ok := li.fileCache[id]; ok {
-		return f, nil
+func (li *localIndex) fileByID(id int64) (*database.Storefile, error) {
+	file, ok := li.filesByID[id]
+	if !ok {
+		return nil, fmt.Errorf("file %d is not on the target", id)
 	}
-	f, err := li.queries.GetStoreFileByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	li.fileCache[id] = &f
-	return &f, nil
+	return file, nil
 }

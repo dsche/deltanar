@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,5 +151,47 @@ func TestWriteDNAR_MatchedDirectoryKeepsSiblingsWithSamePrefix(t *testing.T) {
 		if _, ok := files[path]; !ok {
 			t.Errorf("%s is missing from the NAR", path)
 		}
+	}
+}
+
+func TestWriteDNAR_ReusesLocalContent(t *testing.T) {
+	// Enough varied data to be split into multiple chunks
+	var sb strings.Builder
+	for i := range 100_000 {
+		fmt.Fprintf(&sb, "%d\n", i*i)
+	}
+	content := sb.String()
+
+	files, inputs := packTrees(t,
+		tree{"same": "same", "big": content},
+		tree{"renamed": "same", "big": content + "appended", "new": "new"},
+	)
+
+	renamed := files["/renamed"].GetRegular().Chunks
+	if len(renamed) != 1 || renamed[0].GetFd() == nil {
+		t.Fatalf("expected /renamed to be a single local file, got %v", renamed)
+	}
+	if got := inputs[renamed[0].GetFd().Index]; got != "/same" {
+		t.Errorf("/renamed is read from %q, want /same", got)
+	}
+
+	big := files["/big"].GetRegular().Chunks
+	if len(big) < 2 {
+		t.Fatalf("expected /big to have multiple chunks, got %d", len(big))
+	}
+	var offset uint64
+	for i, chunk := range big[:len(big)-1] {
+		fd := chunk.GetFd()
+		if fd == nil {
+			t.Fatalf("chunk %d of /big is not reused", i)
+		}
+		if inputs[fd.Index] != "/big" || fd.Offset != offset {
+			t.Errorf("chunk %d is read from %q at %d, want /big at %d", i, inputs[fd.Index], fd.Offset, offset)
+		}
+		offset += fd.Size
+	}
+
+	if files["/new"].GetRegular().Chunks[0].GetCa() == nil {
+		t.Error("/new should be sent in full")
 	}
 }

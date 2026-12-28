@@ -8,7 +8,6 @@ package database
 import (
 	"context"
 	"database/sql"
-	"strings"
 )
 
 const createStoreFile = `-- name: CreateStoreFile :one
@@ -28,7 +27,7 @@ type CreateStoreFileParams struct {
 }
 
 func (q *Queries) CreateStoreFile(ctx context.Context, arg CreateStoreFileParams) (Storefile, error) {
-	row := q.db.QueryRowContext(ctx, createStoreFile,
+	row := q.queryRow(ctx, q.createStoreFileStmt, createStoreFile,
 		arg.StorePathID,
 		arg.Path,
 		arg.Size,
@@ -56,119 +55,31 @@ INSERT INTO StorePath (path) VALUES (?) RETURNING id, path
 `
 
 func (q *Queries) CreateStorePath(ctx context.Context, path string) (Storepath, error) {
-	row := q.db.QueryRowContext(ctx, createStorePath, path)
+	row := q.queryRow(ctx, q.createStorePathStmt, createStorePath, path)
 	var i Storepath
 	err := row.Scan(&i.ID, &i.Path)
 	return i, err
 }
 
-const getLocalFileByHash = `-- name: GetLocalFileByHash :one
-SELECT file.id, file.store_path_id, file.path, file.size, file.type, file.link_target, file.executable, file.hash FROM StoreFile file
-JOIN StorePath path ON path.id = file.store_path_id
-WHERE file.hash = ? AND file.type = ? AND path.path IN (/*SLICE:local_paths*/?)
-LIMIT 1
+const getFileChunks = `-- name: GetFileChunks :many
+SELECT id, file_id, hash, size, "offset" FROM Chunk WHERE file_id = ? ORDER BY id
 `
 
-type GetLocalFileByHashParams struct {
-	Hash       []byte
-	Type       int64
-	LocalPaths []string
-}
-
-// A store file the target already has (on one of local_paths) with the given
-// type and content hash, for whole-file and directory matching.
-func (q *Queries) GetLocalFileByHash(ctx context.Context, arg GetLocalFileByHashParams) (Storefile, error) {
-	query := getLocalFileByHash
-	var queryParams []interface{}
-	queryParams = append(queryParams, arg.Hash)
-	queryParams = append(queryParams, arg.Type)
-	if len(arg.LocalPaths) > 0 {
-		for _, v := range arg.LocalPaths {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:local_paths*/?", strings.Repeat(",?", len(arg.LocalPaths))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:local_paths*/?", "NULL", 1)
-	}
-	row := q.db.QueryRowContext(ctx, query, queryParams...)
-	var i Storefile
-	err := row.Scan(
-		&i.ID,
-		&i.StorePathID,
-		&i.Path,
-		&i.Size,
-		&i.Type,
-		&i.LinkTarget,
-		&i.Executable,
-		&i.Hash,
-	)
-	return i, err
-}
-
-const getStoreChunksWithLocalMatch = `-- name: GetStoreChunksWithLocalMatch :many
-SELECT
-  nc.size, nc.offset, nc.hash,
-  COALESCE(lc.file_id, 0) AS local_file_id,
-  COALESCE(lc.size, 0) AS local_size,
-  COALESCE(lc.offset, 0) AS local_offset
-FROM Chunk nc
-LEFT JOIN Chunk lc
-  ON lc.hash = nc.hash
-  AND lc.file_id IN (
-    SELECT file.id FROM StoreFile file
-    JOIN StorePath path ON path.id = file.store_path_id
-    WHERE path.path IN (/*SLICE:local_paths*/?)
-  )
-WHERE nc.file_id = ?
-GROUP BY nc.id
-ORDER BY nc.id
-`
-
-type GetStoreChunksWithLocalMatchParams struct {
-	LocalPaths []string
-	FileID     int64
-}
-
-type GetStoreChunksWithLocalMatchRow struct {
-	Size        int64
-	Offset      int64
-	Hash        []byte
-	LocalFileID int64
-	LocalSize   int64
-	LocalOffset int64
-}
-
-// Each chunk of file_id (in order), joined to a chunk the target already has
-// (on one of local_paths) with the same content. local_file_id is 0 when the
-// target does not have the chunk. GROUP BY collapses a hash present in several
-// local files to a single match.
-func (q *Queries) GetStoreChunksWithLocalMatch(ctx context.Context, arg GetStoreChunksWithLocalMatchParams) ([]GetStoreChunksWithLocalMatchRow, error) {
-	query := getStoreChunksWithLocalMatch
-	var queryParams []interface{}
-	if len(arg.LocalPaths) > 0 {
-		for _, v := range arg.LocalPaths {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:local_paths*/?", strings.Repeat(",?", len(arg.LocalPaths))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:local_paths*/?", "NULL", 1)
-	}
-	queryParams = append(queryParams, arg.FileID)
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+func (q *Queries) GetFileChunks(ctx context.Context, fileID int64) ([]Chunk, error) {
+	rows, err := q.query(ctx, q.getFileChunksStmt, getFileChunks, fileID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GetStoreChunksWithLocalMatchRow
+	var items []Chunk
 	for rows.Next() {
-		var i GetStoreChunksWithLocalMatchRow
+		var i Chunk
 		if err := rows.Scan(
+			&i.ID,
+			&i.FileID,
+			&i.Hash,
 			&i.Size,
 			&i.Offset,
-			&i.Hash,
-			&i.LocalFileID,
-			&i.LocalSize,
-			&i.LocalOffset,
 		); err != nil {
 			return nil, err
 		}
@@ -188,7 +99,7 @@ SELECT id, store_path_id, path, size, type, link_target, executable, hash FROM S
 `
 
 func (q *Queries) GetStoreFileByID(ctx context.Context, id int64) (Storefile, error) {
-	row := q.db.QueryRowContext(ctx, getStoreFileByID, id)
+	row := q.queryRow(ctx, q.getStoreFileByIDStmt, getStoreFileByID, id)
 	var i Storefile
 	err := row.Scan(
 		&i.ID,
@@ -208,7 +119,7 @@ SELECT file.id, file.store_path_id, file.path, file.size, file.type, file.link_t
 `
 
 func (q *Queries) GetStoreFiles(ctx context.Context, path string) ([]Storefile, error) {
-	rows, err := q.db.QueryContext(ctx, getStoreFiles, path)
+	rows, err := q.query(ctx, q.getStoreFilesStmt, getStoreFiles, path)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +155,7 @@ SELECT id, path FROM StorePath WHERE path = ?
 `
 
 func (q *Queries) GetStorePath(ctx context.Context, path string) (Storepath, error) {
-	row := q.db.QueryRowContext(ctx, getStorePath, path)
+	row := q.queryRow(ctx, q.getStorePathStmt, getStorePath, path)
 	var i Storepath
 	err := row.Scan(&i.ID, &i.Path)
 	return i, err
@@ -255,10 +166,46 @@ SELECT id, path FROM StorePath WHERE id = ?
 `
 
 func (q *Queries) GetStorePathByID(ctx context.Context, id int64) (Storepath, error) {
-	row := q.db.QueryRowContext(ctx, getStorePathByID, id)
+	row := q.queryRow(ctx, q.getStorePathByIDStmt, getStorePathByID, id)
 	var i Storepath
 	err := row.Scan(&i.ID, &i.Path)
 	return i, err
+}
+
+const getStorePathChunks = `-- name: GetStorePathChunks :many
+SELECT chunk.id, chunk.file_id, chunk.hash, chunk.size, chunk."offset" FROM StorePath path
+JOIN StoreFile file ON file.store_path_id = path.id
+JOIN Chunk chunk ON chunk.file_id = file.id
+WHERE path.path = ?
+`
+
+func (q *Queries) GetStorePathChunks(ctx context.Context, path string) ([]Chunk, error) {
+	rows, err := q.query(ctx, q.getStorePathChunksStmt, getStorePathChunks, path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Chunk
+	for rows.Next() {
+		var i Chunk
+		if err := rows.Scan(
+			&i.ID,
+			&i.FileID,
+			&i.Hash,
+			&i.Size,
+			&i.Offset,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const insertChunk = `-- name: InsertChunk :exec
@@ -274,7 +221,7 @@ type InsertChunkParams struct {
 }
 
 func (q *Queries) InsertChunk(ctx context.Context, arg InsertChunkParams) error {
-	_, err := q.db.ExecContext(ctx, insertChunk,
+	_, err := q.exec(ctx, q.insertChunkStmt, insertChunk,
 		arg.FileID,
 		arg.Hash,
 		arg.Size,
