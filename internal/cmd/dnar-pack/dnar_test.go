@@ -132,3 +132,23 @@ func TestWriteDNAR_EmptyDirectoryDoesNotMatchEmptyFile(t *testing.T) {
 		t.Errorf("empty directory is copied from %q, which is a regular file", inputs[from])
 	}
 }
+
+// Matching a directory in full must only skip files inside of that directory
+func TestWriteDNAR_MatchedDirectoryKeepsSiblingsWithSamePrefix(t *testing.T) {
+	files, _ := packTrees(t,
+		tree{"lib/a": "a"},
+		tree{"lib/a": "a", "lib64/b": "b", "library": "c"},
+	)
+
+	if from := files["/lib"].GetDirectory().From; from == -1 {
+		t.Fatal("expected /lib to be matched in full")
+	}
+	if _, ok := files["/lib/a"]; ok {
+		t.Error("/lib/a should be covered by /lib")
+	}
+	for _, path := range []string{"/lib64", "/lib64/b", "/library"} {
+		if _, ok := files[path]; !ok {
+			t.Errorf("%s is missing from the NAR", path)
+		}
+	}
+}

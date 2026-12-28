@@ -168,7 +168,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 		// If a directory was matched in-full we can skip writing the individual files
 		//  from it to the delta.
 		//
-		// Keep a reference of the last directory that is already matched in-full so the files from it can be skipped.
+		// Keep the path prefix of the last directory that is already matched in-full so the files from it can be skipped.
 		recursiveDir := ""
 
 	STOREFILE_LOOP:
@@ -345,7 +345,8 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 					return err
 				}
 				if existingDir != nil {
-					recursiveDir = storeFile.Path
+					// With a trailing slash, so that matching /lib doesn't skip /lib64
+					recursiveDir = strings.TrimSuffix(storeFile.Path, "/") + "/"
 					from = int64(addInputStoreFile(existingDir))
 				}
 
