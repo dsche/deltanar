@@ -18,7 +18,7 @@ import (
 	"github.com/adisbladis/deltanar/internal/store"
 )
 
-func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries, storePaths []string, localStorePaths []string) error {
+func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries, storePaths []string, localStorePaths []string, pathInfos map[string]*nixPathInfo) error {
 	sendStreamHeader := func(length int) error {
 		_, err := protodelim.MarshalTo(writer, &dnar.StreamHeader{
 			Length: uint64(length),
@@ -140,13 +140,6 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 		return refCache.get(storeFileAbsPath(storePath, file.Path), file.ID)
 	}
 
-	// Fetch narinfo metadata for every store path up front in one nix
-	// invocation, instead of spawning nix once per path inside the loop.
-	pathInfos, err := getPathInfos(storePaths)
-	if err != nil {
-		return err
-	}
-
 	// Send NAR stream header
 	if err := sendStreamHeader(len(storePaths)); err != nil {
 		return err
@@ -201,7 +194,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 				}
 
 				// Check if target host already has file by hash
-				existingFile, err := li.fileByHash(ctx, storeFile.Hash)
+				existingFile, err := li.fileByHash(ctx, storeFile.Type, storeFile.Hash)
 				if err != nil {
 					return err
 				}
@@ -347,7 +340,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 				var from int64 = -1
 
 				// Check for exact dir hash match
-				existingDir, err := li.fileByHash(ctx, storeFile.Hash)
+				existingDir, err := li.fileByHash(ctx, storeFile.Type, storeFile.Hash)
 				if err != nil {
 					return err
 				}
@@ -385,7 +378,7 @@ func writeDNAR(ctx context.Context, writer io.Writer, queries *database.Queries,
 
 	// Write the chunk stream (verbatim CA chunks + delta payloads)
 	// Note: Wrapped in a func so the fds map can be cleaned up with defer as early as possible
-	err = func() error {
+	err := func() error {
 		fds := make(map[int64]*os.File)
 
 		for _, payload := range chunkDeps {

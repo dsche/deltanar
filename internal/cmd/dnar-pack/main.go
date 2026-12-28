@@ -89,6 +89,13 @@ func main() {
 		}
 	}
 
+	// Fetch narinfo metadata for every store path up front in one nix
+	// invocation, instead of spawning nix once per path.
+	pathInfos, err := getPathInfos(newStorePaths)
+	if err != nil {
+		panic(err)
+	}
+
 	// DB transaction
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -111,7 +118,7 @@ func main() {
 	}
 
 	// Write DNAR archive
-	err = writeDNAR(ctx, writer, queries, newStorePaths, localStorePaths)
+	err = writeDNAR(ctx, writer, queries, newStorePaths, localStorePaths, pathInfos)
 	if err != nil {
 		panic(err)
 	}

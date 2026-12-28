@@ -60,9 +60,11 @@ func (li *localIndex) fileChunks(ctx context.Context, fileID int64) ([]matchedCh
 	return out, nil
 }
 
-func (li *localIndex) fileByHash(ctx context.Context, hash []byte) (*database.Storefile, error) {
+// The type has to match too: an empty directory and an empty file have the same hash.
+func (li *localIndex) fileByHash(ctx context.Context, fileType int64, hash []byte) (*database.Storefile, error) {
 	f, err := li.queries.GetLocalFileByHash(ctx, database.GetLocalFileByHashParams{
 		Hash:       hash,
+		Type:       fileType,
 		LocalPaths: li.localPaths,
 	})
 	switch {

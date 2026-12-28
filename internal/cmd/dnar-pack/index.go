@@ -19,6 +19,11 @@ func indexPaths(ctx context.Context, db *sql.DB, paths []string) error {
 		return err
 	}
 
+	return indexRequisites(ctx, db, requisites)
+}
+
+// Index a list of store paths that is already closed over its references
+func indexRequisites(ctx context.Context, db *sql.DB, requisites []string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
