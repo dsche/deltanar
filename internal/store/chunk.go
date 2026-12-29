@@ -234,6 +234,9 @@ func ReadStorePath(ctx context.Context, storePath string) ([]*StoreFile, error) 
 				return nil, fmt.Errorf("error reading symlink target: %w", err)
 			}
 
+			d := blake3.Sum256([]byte(linkTarget))
+			digest = d[:]
+
 		case fs.ModeDir:
 			fileType = TypeDirectory
 
@@ -242,41 +245,29 @@ func ReadStorePath(ctx context.Context, storePath string) ([]*StoreFile, error) 
 				return nil, err
 			}
 
+			// Compute a digest of the whole directory from its immediate children.
+			// Only names are included and not full paths, so that a directory can be
+			// matched regardless of its location.
+			h := blake3.New()
 			for _, entry := range entries {
-				ss, err := readPath(filepath.Join(path, entry.Name()))
+				childFiles, err := readPath(filepath.Join(path, entry.Name()))
 				if err != nil {
 					return nil, err
 				}
-				dirStoreFiles = append(dirStoreFiles, ss...)
-			}
+				dirStoreFiles = append(dirStoreFiles, childFiles...)
 
-			// Compute a digest of the whole directory
-			{
-				h := blake3.New()
+				child := childFiles[0] // The entry itself, followed by its descendants
+				executable := child.Type == TypeRegular && child.Executable
 
-				for _, dirStoreFile := range dirStoreFiles {
-					// Paths and link targets can't contain NUL, so use it as a separator
-					if _, err := fmt.Fprintf(h, "%s\x00%d\x00%t\x00%s\x00",
-						dirStoreFile.Path,
-						dirStoreFile.Type,
-						dirStoreFile.Executable,
-						dirStoreFile.LinkTarget,
-					); err != nil {
-						return nil, err
-					}
-
-					if _, err := h.Write(dirStoreFile.Digest); err != nil {
-						return nil, err
-					}
-				}
-
-				d := make([]byte, DigestLen)
-				if _, err = h.Digest().Read(d); err != nil {
+				// Names can't contain NUL, so use it as a separator
+				if _, err := fmt.Fprintf(h, "%s\x00%d\x00%t\x00", entry.Name(), child.Type, executable); err != nil {
 					return nil, err
 				}
-
-				digest = d
+				if _, err := h.Write(child.Digest); err != nil {
+					return nil, err
+				}
 			}
+			digest = h.Sum(nil)
 
 		default:
 			if mode.Type().IsRegular() {

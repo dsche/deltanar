@@ -63,7 +63,7 @@ func newLocalIndex(ctx context.Context, queries *database.Queries, localPaths []
 			file := &files[i]
 			li.filesByID[file.ID] = file
 
-			if file.Type == store.TypeSymlink { // Not hashed
+			if file.Type == store.TypeSymlink { // Always packed by target, never looked up
 				continue
 			}
 			key := localFileKey{fileType: file.Type, hash: digest(file.Hash)}

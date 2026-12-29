@@ -195,3 +195,21 @@ func TestWriteDNAR_ReusesLocalContent(t *testing.T) {
 		t.Error("/new should be sent in full")
 	}
 }
+
+func TestWriteDNAR_MatchesMovedDirectory(t *testing.T) {
+	files, inputs := packTrees(t,
+		tree{"old/dir/a": "a", "old/dir/sub/link": "-> ../a"},
+		tree{"new/place/dir/a": "a", "new/place/dir/sub/link": "-> ../a", "new/place/b": "b"},
+	)
+
+	from := files["/new/place/dir"].GetDirectory().From
+	if from == -1 {
+		t.Fatal("expected moved directory to be matched in full")
+	}
+	if inputs[from] != "/old/dir" {
+		t.Errorf("moved directory is copied from %q, want /old/dir", inputs[from])
+	}
+	if _, ok := files["/new/place/dir/a"]; ok {
+		t.Error("files inside of the matched directory should be skipped")
+	}
+}
